@@ -2624,7 +2624,7 @@ function parseCourseIndex(text) {
 async function fetchRemoteCourses(config) {
   let listing;
   try {
-    listing = await githubRequest(config, '/contents/');
+    listing = await githubRequest(config, '/contents');
   } catch (err) {
     if (err.status !== 404) throw err;
     await githubRequest(config, '');   // an empty repository also answers 404; a missing one throws here
