@@ -994,8 +994,8 @@ function renderActiveCourse() {
   if (statusEl) { statusEl.textContent = ''; statusEl.className = ''; }
 }
 
-function addUserCourse(name, orientation, pgn, dbId) {
-  COURSES.push({ name, orientation, pgn, dbId, builtin: false });
+function addUserCourse(name, orientation, pgn, dbId, { file, sha } = {}) {
+  COURSES.push({ name, orientation, pgn, dbId, file, sha, builtin: false });
   state.courseData.push(null);
   renderPracticeCourseList();
   if (document.getElementById('courses-section')?.style.display !== 'none') {
@@ -1060,7 +1060,11 @@ function renderCoursesBrowser() {
     delBtn.textContent = '×';
     delBtn.addEventListener('click', e => {
       e.stopPropagation();
-      removeUserCourse(courseIdx).then(() => renderCoursesBrowser());
+      const everywhere = course.file && syncConfig() ? ' from all your devices' : '';
+      if (!confirm(`Remove "${course.name}"${everywhere}?`)) return;
+      removeUserCourse(course)
+        .then(() => { renderCoursesBrowser(); setSyncStatus(`Removed "${course.name}"${everywhere}.`); })
+        .catch(err => setSyncStatus(`"${course.name}" was not removed. ${err.message}`, true));
     });
 
     header.appendChild(arrow);
@@ -1177,11 +1181,19 @@ function renderPracticeCourseList() {
   updatePracticeColorDisplay();
 }
 
-async function removeUserCourse(courseIdx) {
-  const course = COURSES[courseIdx];
-  if (!course || course.builtin) return;
+async function removeUserCourse(course) {
+  if (course.builtin) return;
 
-  if (course.dbId != null) await deleteUserCourse(course.dbId);
+  await enqueueSync(async () => {
+    // Re-read the link: a sync may have uploaded the course since the card was drawn
+    const stored = (await getUserCourses()).find(c => c.id === course.dbId);
+    const config = syncConfig();
+    if (config && stored?.file) await deleteRemoteCourse(config, stored);
+    if (course.dbId != null) await deleteUserCourse(course.dbId);
+  });
+
+  const courseIdx = COURSES.findIndex(c => c.dbId === course.dbId);
+  if (courseIdx < 0) return;
 
   COURSES.splice(courseIdx, 1);
   state.courseData.splice(courseIdx, 1);
@@ -1521,7 +1533,7 @@ document.addEventListener('DOMContentLoaded', async () => {
   // Load user courses from IndexedDB before rendering tabs
   try {
     const stored = await getUserCourses();
-    for (const c of stored) addUserCourse(c.name, c.orientation, c.pgn, c.id);
+    for (const c of stored) addUserCourse(c.name, c.orientation, c.pgn, c.id, c);
   } catch (e) {
     console.warn('IndexedDB unavailable:', e);
   }
@@ -1796,6 +1808,7 @@ document.addEventListener('DOMContentLoaded', async () => {
 
       const newIdx = COURSES.length - 1;
       handleTabClick(newIdx);
+      syncCourses();
 
       // Reset form
       document.getElementById('upload-course-form').style.display = 'none';
@@ -1814,6 +1827,7 @@ document.addEventListener('DOMContentLoaded', async () => {
 
   // Load first course (only if one exists — user may have none yet)
   if (COURSES.length > 0) loadCourse(0);
+  initSync();
 });
 
 // ── Practice Mode ─────────────────────────────────────────────────────────────
@@ -2511,6 +2525,16 @@ async function saveUserCourse(name, orientation, pgn) {
   });
 }
 
+async function putUserCourse(record) {
+  const db = await openDB();
+  return new Promise((resolve, reject) => {
+    const tx  = db.transaction(STORE, 'readwrite');
+    const req = tx.objectStore(STORE).put(record);
+    req.onsuccess = e => resolve(e.target.result);
+    req.onerror   = e => reject(e.target.error);
+  });
+}
+
 async function getUserCourses() {
   const db = await openDB();
   return new Promise((resolve, reject) => {
@@ -2529,6 +2553,290 @@ async function deleteUserCourse(id) {
     req.onsuccess = () => resolve();
     req.onerror   = e => reject(e.target.error);
   });
+}
+
+// ── Sync ──────────────────────────────────────────────────────────────────────
+// Courses can be mirrored to a private GitHub repository, so every device shares
+// them and a browser that loses its storage gets them back. IndexedDB stays the
+// working copy; the repository is the durable one.
+//
+// Repository layout: one .pgn per course plus courses.json, an array of
+// { file, name, orientation }. A local record linked to the repository carries
+// `file` and `sha`; one without `file` has not been uploaded yet.
+
+const SYNC_INDEX = 'courses.json';
+const sync = { queue: Promise.resolve() };
+
+function syncConfig() {
+  const repo  = localStorage.getItem('syncRepo');
+  const token = localStorage.getItem('syncToken');
+  return repo && token ? { repo, token } : null;
+}
+
+async function githubRequest(config, path, { method = 'GET', body, raw = false } = {}) {
+  let res;
+  try {
+    res = await fetch(`https://api.github.com/repos/${config.repo}${path}`, {
+      method,
+      cache: 'no-store',
+      headers: {
+        Accept: raw ? 'application/vnd.github.raw+json' : 'application/vnd.github+json',
+        Authorization: `Bearer ${config.token}`,
+      },
+      body: body && JSON.stringify(body),
+    });
+  } catch {
+    throw new Error('Could not reach GitHub. Using the courses saved on this device.');
+  }
+  if (res.ok) return raw ? res.text() : res.json();
+  const messages = {
+    401: 'GitHub did not accept the access key. It may have expired.',
+    403: 'The access key is not allowed to do this. It needs read and write access to Contents.',
+    404: `The access key cannot open ${config.repo}.`,
+  };
+  const err = new Error(messages[res.status] || `GitHub answered with error ${res.status}.`);
+  err.status = res.status;
+  throw err;
+}
+
+const contentsPath = file => `/contents/${encodeURIComponent(file)}`;
+
+function encodeBase64(text) {
+  let binary = '';
+  for (const byte of new TextEncoder().encode(text)) binary += String.fromCharCode(byte);
+  return btoa(binary);
+}
+
+function decodeBase64(encoded) {
+  return new TextDecoder().decode(Uint8Array.from(atob(encoded.replace(/\s/g, '')), c => c.charCodeAt(0)));
+}
+
+function parseCourseIndex(text) {
+  const entries = JSON.parse(text);
+  if (!Array.isArray(entries) || !entries.every(e => e?.file && e.name && 'wb'.includes(e.orientation))) {
+    throw new Error(`${SYNC_INDEX} in the repository is not valid.`);
+  }
+  return entries;
+}
+
+// → { entries, shas }. `entries` is null when the repository has no index yet,
+// which must not be mistaken for "every course was deleted".
+async function fetchRemoteCourses(config) {
+  let listing;
+  try {
+    listing = await githubRequest(config, '/contents/');
+  } catch (err) {
+    if (err.status !== 404) throw err;
+    await githubRequest(config, '');   // an empty repository also answers 404; a missing one throws here
+    listing = [];
+  }
+  const shas = new Map(listing.map(f => [f.name, f.sha]));
+  if (!shas.has(SYNC_INDEX)) return { entries: null, shas };
+  const text = await githubRequest(config, contentsPath(SYNC_INDEX), { raw: true });
+  return { entries: parseCourseIndex(text), shas };
+}
+
+// Decides what a sync has to do; pure, so it can be tested without a network.
+function planSync(local, { entries, shas }) {
+  const plan = { download: [], upload: [], removeLocal: [] };
+  const byFile = new Map((entries ?? []).map(e => [e.file, e]));
+  const linked = new Map();
+
+  for (const course of local) {
+    if (course.file && byFile.has(course.file)) linked.set(course.file, course);
+    else if (course.file && entries) plan.removeLocal.push(course);
+    else plan.upload.push(course);
+  }
+  for (const entry of byFile.values()) {
+    const sha = shas.get(entry.file);
+    if (!sha) continue;   // listed but its PGN is missing: keep whatever this device has
+    const course = linked.get(entry.file);
+    if (!course || course.sha !== sha || course.name !== entry.name || course.orientation !== entry.orientation) {
+      plan.download.push({ entry, sha, course });
+    }
+  }
+  return plan;
+}
+
+const normalizePgn = pgn => pgn.replace(/\r\n?/g, '\n').trim();
+
+function courseFileName(name) {
+  const slug = name.toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '').slice(0, 40) || 'course';
+  return `${slug}-${Math.random().toString(36).slice(2, 8)}.pgn`;
+}
+
+// Rewrites courses.json from its latest version, retrying if another device got there first.
+async function updateCourseIndex(config, change, message) {
+  for (let attempt = 0; ; attempt++) {
+    let current = null;
+    try {
+      current = await githubRequest(config, contentsPath(SYNC_INDEX));
+    } catch (err) {
+      if (err.status !== 404) throw err;
+    }
+    const entries = change(current ? parseCourseIndex(decodeBase64(current.content)) : []);
+    try {
+      await githubRequest(config, contentsPath(SYNC_INDEX), {
+        method: 'PUT',
+        body: { message, content: encodeBase64(JSON.stringify(entries, null, 2) + '\n'), sha: current?.sha },
+      });
+      return;
+    } catch (err) {
+      if (![409, 422].includes(err.status) || attempt >= 2) throw err;
+    }
+  }
+}
+
+async function runSync(config) {
+  const local  = await getUserCourses();
+  const remote = await fetchRemoteCourses(config);
+  const plan   = planSync(local, remote);
+
+  for (const { entry, sha, course } of plan.download) {
+    const pgn = course?.sha === sha
+      ? course.pgn
+      : await githubRequest(config, contentsPath(entry.file), { raw: true });
+    // A course added here before sync was set up is the same course, not a second one
+    const twin = course ? null : plan.upload.find(c =>
+      c.orientation === entry.orientation && normalizePgn(c.pgn) === normalizePgn(pgn));
+    if (twin) plan.upload.splice(plan.upload.indexOf(twin), 1);
+    const { name, orientation, file } = entry;
+    await putUserCourse({ createdAt: new Date(), ...(course ?? twin), name, orientation, pgn, file, sha });
+  }
+
+  for (const course of plan.upload) {
+    const file = courseFileName(course.name);
+    const saved = await githubRequest(config, contentsPath(file), {
+      method: 'PUT',
+      body: { message: `Add ${course.name}`, content: encodeBase64(course.pgn) },
+    });
+    const entry = { file, name: course.name, orientation: course.orientation };
+    await updateCourseIndex(config, entries => [...entries, entry], `List ${course.name}`);
+    await putUserCourse({ ...course, file, sha: saved.content.sha });
+  }
+
+  for (const course of plan.removeLocal) await deleteUserCourse(course.id);
+  await reloadCourses();
+}
+
+// Every sync and remote delete goes through one queue so they cannot overlap.
+function enqueueSync(task) {
+  const result = sync.queue.then(task);
+  sync.queue = result.catch(() => {});
+  return result;
+}
+
+async function syncCourses() {
+  const config = syncConfig();
+  renderSyncPanel();
+  if (!config) return;
+  setSyncStatus('Syncing…');
+  try {
+    await enqueueSync(() => runSync(config));
+    const time = new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
+    setSyncStatus(`Synced at ${time}`);
+  } catch (err) {
+    console.error(err);
+    setSyncStatus(err.message, true);
+  }
+}
+
+async function deleteRemoteCourse(config, course) {
+  await updateCourseIndex(config, entries => entries.filter(e => e.file !== course.file), `Remove ${course.name}`);
+  // Off the list is what counts; a leftover PGN is harmless
+  await githubRequest(config, contentsPath(course.file), {
+    method: 'DELETE',
+    body: { message: `Remove ${course.name}`, sha: course.sha },
+  }).catch(err => console.warn('PGN left in the repository:', err));
+}
+
+// Brings COURSES in line with IndexedDB, keeping parsed tries and the current selection.
+async function reloadCourses() {
+  const stored   = await getUserCourses();
+  const activeId = COURSES[state.activeCourse]?.dbId;
+  const picked   = new Set([...state.practiceSelectedCourses].map(i => COURSES[i]?.dbId));
+  const parsed   = new Map(COURSES.map((c, i) => [c.dbId, { pgn: c.pgn, data: state.courseData[i] }]));
+
+  COURSES.length = 0;
+  for (const c of stored) {
+    COURSES.push({ name: c.name, orientation: c.orientation, pgn: c.pgn, dbId: c.id, file: c.file, sha: c.sha, builtin: false });
+  }
+  state.courseData = stored.map(c => {
+    const old = parsed.get(c.id);
+    return old?.pgn === c.pgn ? old.data : null;
+  });
+  state.practiceSelectedCourses = new Set(stored.flatMap((c, i) => picked.has(c.id) ? [i] : []));
+
+  const activeIdx = stored.findIndex(c => c.id === activeId);
+  state.activeCourse = Math.max(activeIdx, 0);
+  if (activeIdx < 0) state.courseMatch = null;
+  if (COURSES.length > 0) await loadCourse(state.activeCourse);
+
+  renderActiveCourse();
+  renderPracticeCourseList();
+  if (document.getElementById('courses-section').style.display !== 'none') renderCoursesBrowser();
+  if (state.navMode === 'idle') renderBoard(START_FEN, null, null);
+}
+
+function setSyncStatus(text, isError = false) {
+  const el = document.getElementById('sync-status');
+  el.textContent = text;
+  el.className = isError ? 'error' : '';
+}
+
+function renderSyncPanel() {
+  const connected = syncConfig() !== null;
+  document.getElementById('sync-form').style.display      = connected ? 'none' : '';
+  document.getElementById('sync-connected').style.display = connected ? '' : 'none';
+  document.getElementById('sync-repo-name').textContent   = localStorage.getItem('syncRepo') || '';
+}
+
+async function connectSync(repo, token) {
+  const config = { repo, token };
+  await githubRequest(config, '');   // reject a wrong key or name before storing it
+  if (localStorage.getItem('syncRepo') !== repo) {
+    // Links point into another repository; drop them or its courses would look deleted
+    for (const { file, sha, ...course } of await getUserCourses()) await putUserCourse(course);
+  }
+  localStorage.setItem('syncRepo', repo);
+  localStorage.setItem('syncToken', token);
+  await syncCourses();
+}
+
+function initSync() {
+  // Asks the browser not to clear this site's data on its own; browsers may decline
+  navigator.storage?.persist?.().catch(() => {});
+
+  const repoEl  = document.getElementById('sync-repo');
+  const tokenEl = document.getElementById('sync-token');
+  const owner   = location.hostname.match(/^([\w-]+)\.github\.io$/)?.[1];
+  repoEl.value  = localStorage.getItem('syncRepo') || (owner ? `${owner}/chess-repertoire-data` : '');
+
+  document.getElementById('sync-form').addEventListener('submit', async e => {
+    e.preventDefault();
+    const repo  = repoEl.value.trim();
+    const token = tokenEl.value.trim();
+    if (!/^[\w.-]+\/[\w.-]+$/.test(repo)) { setSyncStatus('Enter the repository as owner/name.', true); return; }
+    if (!token) { setSyncStatus('Paste your access key.', true); return; }
+    const btn = document.getElementById('sync-connect-btn');
+    btn.disabled = true;
+    setSyncStatus('Connecting…');
+    try {
+      await connectSync(repo, token);
+      tokenEl.value = '';
+    } catch (err) {
+      setSyncStatus(err.message, true);
+    } finally {
+      btn.disabled = false;
+    }
+  });
+  document.getElementById('sync-now-btn').addEventListener('click', syncCourses);
+  document.getElementById('sync-disconnect-btn').addEventListener('click', () => {
+    localStorage.removeItem('syncToken');
+    renderSyncPanel();
+    setSyncStatus('Disconnected. Your courses are still on this device.');
+  });
+  syncCourses();
 }
 
 // Wire up global pointer listeners (added once in DOMContentLoaded)

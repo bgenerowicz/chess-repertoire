@@ -3,6 +3,15 @@
 <head>
   <meta charset="UTF-8">
   <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <!-- The page holds a GitHub access key when sync is on, so only known scripts and hosts are allowed -->
+  <meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self' https://cdnjs.cloudflare.com; style-src 'self' 'unsafe-inline'; img-src 'self' data:; connect-src 'self' https://api.github.com https://lichess.org; object-src 'none'; base-uri 'none'">
+  <meta name="apple-mobile-web-app-capable" content="yes">
+  <meta name="mobile-web-app-capable" content="yes">
+  <meta name="apple-mobile-web-app-title" content="Repertoire">
+  <meta name="theme-color" content="#16213e">
+  <link rel="manifest" href="manifest.webmanifest">
+  <link rel="icon" href="icon-180.png">
+  <link rel="apple-touch-icon" href="icon-180.png">
   <title>Chess Repertoire Trainer</title>
   <link rel="stylesheet" href="style.css">
 </head>
@@ -15,21 +24,16 @@
     <button id="add-course-btn" title="Add repertoire PGN">+</button>
     <div id="header-status"></div>
     <button id="info-btn" title="About data storage">?</button>
-    <span id="dbg-ver" style="font-size:0.65rem;color:#888;white-space:nowrap">v23</span>
+    <span id="dbg-ver" style="font-size:0.65rem;color:#888;white-space:nowrap">v24</span>
   </header>
 
   <div id="info-modal" style="display:none">
     <div id="info-modal-box">
-      <h2>Your repertoires stay on your device</h2>
-      <p>All courses you upload are stored in your browser's <strong>IndexedDB</strong> — a local database built into your browser. They are never uploaded, and there is no account and no server behind this app.</p>
-      <p>Two things do reach the network: the page loads the chess.js library from a CDN, and if you use <strong>Import games</strong>, the Lichess username you type is sent to lichess.org to fetch those games. Your courses are never part of that.</p>
-      <p>Your courses will persist across page reloads, but will be <strong>permanently deleted</strong> if you:</p>
-      <ul>
-        <li>Clear your browser's site data or cookies</li>
-        <li>Use "Clear browsing data" in your browser settings</li>
-        <li>Browse in private / incognito mode</li>
-      </ul>
-      <p>To back up your courses, keep a copy of your original <strong>.pgn files</strong>.</p>
+      <h2>Where your repertoires are kept</h2>
+      <p>Courses are stored in this browser. Browsers can delete that copy, for example when you clear site data, and Safari does so for sites you have not used for a while.</p>
+      <p>With <strong>sync</strong> on (Courses tab), they are also kept in a GitHub repository you choose, and come back when you connect again. The access key is stored in this browser and sent only to GitHub.</p>
+      <p>With sync off, courses never leave this device, so keep a copy of your <strong>.pgn files</strong>.</p>
+      <p>The page also loads the chess.js library from a CDN, and <strong>Import games</strong> sends the Lichess username you type to lichess.org.</p>
       <button id="info-close-btn">Got it</button>
     </div>
   </div>
@@ -84,6 +88,21 @@
 
       <!-- Courses browser section -->
       <div id="courses-section" style="display:none">
+        <div id="sync-panel">
+          <form id="sync-form">
+            <h2>Sync between devices</h2>
+            <p>Keep your courses in a private GitHub repository.</p>
+            <input id="sync-repo" type="text" placeholder="owner/repository" aria-label="Repository" autocomplete="username" autocorrect="off" autocapitalize="off" spellcheck="false">
+            <input id="sync-token" type="password" placeholder="Access key" aria-label="Access key" autocomplete="current-password">
+            <button id="sync-connect-btn" type="submit">Connect</button>
+          </form>
+          <div id="sync-connected" style="display:none">
+            <span id="sync-repo-name"></span>
+            <button id="sync-now-btn" type="button">Sync now</button>
+            <button id="sync-disconnect-btn" type="button">Disconnect</button>
+          </div>
+          <p id="sync-status" role="status"></p>
+        </div>
         <div id="courses-list">
           <!-- populated by renderCoursesBrowser() -->
         </div>
@@ -209,7 +228,8 @@
     </div>
   </div>
 
-  <script src="https://cdnjs.cloudflare.com/ajax/libs/chess.js/0.10.3/chess.min.js"></script>
+  <script src="https://cdnjs.cloudflare.com/ajax/libs/chess.js/0.10.3/chess.min.js"
+          integrity="sha384-aH7F59TKSh8OEAivbclch9UUnWn/Uy8AQlYYKzpVaQkAp8W6IF2VocW/knEeRwT0" crossorigin="anonymous"></script>
   <script src="app.js"></script>
 </body>
 </html>

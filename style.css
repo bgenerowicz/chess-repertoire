@@ -970,6 +970,41 @@ h3 {
 
 /* ── Practice section (left panel) ──── */
 /* ── Courses browser ─────────────────── */
+#sync-panel {
+  padding-bottom: 12px;
+  margin-bottom: 12px;
+  border-bottom: 1px solid var(--border);
+  font-size: 0.78rem;
+  color: var(--text-dim);
+}
+#sync-form { display: flex; flex-direction: column; gap: 8px; }
+#sync-form h2 { margin-bottom: 0; }
+#sync-form input {
+  padding: 8px 10px;
+  background: var(--bg);
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  color: var(--text);
+  font-size: 16px;   /* anything smaller makes iOS zoom in on focus */
+  width: 100%;
+}
+#sync-form input:focus { outline: none; border-color: var(--accent); }
+#sync-panel button {
+  padding: 7px 12px;
+  background: var(--card);
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  color: var(--text);
+  font-size: 0.78rem;
+  cursor: pointer;
+}
+#sync-panel button:hover { background: var(--card-hover); }
+#sync-panel button:disabled { opacity: 0.5; cursor: default; }
+#sync-connected { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
+#sync-repo-name { flex: 1 1 100%; overflow-wrap: anywhere; }
+#sync-status:not(:empty) { margin-top: 8px; }
+#sync-status.error { color: var(--deviation); }
+
 #courses-list { display: flex; flex-direction: column; gap: 8px; }
 
 .course-card {

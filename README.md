@@ -1,6 +1,6 @@
 # Chess Repertoire Trainer
 
-A browser-based chess opening repertoire tool. Upload PGN files, study your lines, and drill them in practice mode — all locally in your browser with no account or server required.
+A browser-based chess opening repertoire tool. Upload PGN files, study your lines, and drill them in practice mode — stored in your browser, with optional sync between devices through a private GitHub repository of your own.
 
 ## Features
 
@@ -9,7 +9,8 @@ A browser-based chess opening repertoire tool. Upload PGN files, study your line
 - **Game analysis** — paste a PGN game to see where you deviated from your repertoire
 - **Practice mode** — play your lines against the computer; select multiple courses to drill them together
 - **Persistent storage** — courses are saved in your browser's IndexedDB and restored on reload
-- **Local by default** — no server, no account; your courses are stored in your browser and never uploaded. The only outbound requests are the chess.js CDN script and, if you use it, the optional Lichess game import
+- **Sync (optional)** — keep courses in a private GitHub repository so your devices share them and a cleared browser gets them back
+- **Local by default** — unless you turn on sync, your courses never leave your browser. The only outbound requests are the chess.js CDN script and, if you use them, sync (GitHub) and the Lichess game import
 
 ## Usage
 
@@ -21,6 +22,14 @@ Open `index.html` in any modern browser, or visit the hosted version at:
 1. Click the **+** button in the header
 2. Give the course a name and choose which colour you are playing
 3. Select a PGN file and click **Add Course**
+
+### Sync between devices
+
+1. Create an empty **private** GitHub repository, e.g. `chess-repertoire-data`
+2. Create a [fine-grained personal access token](https://github.com/settings/personal-access-tokens/new) for only that repository, with **Contents: Read and write**
+3. In the **Courses** tab, enter the repository and token and click **Connect**. Repeat on each device
+
+Courses sync when the page opens and whenever you add or remove one. On an iPhone, add the site to your Home Screen first and connect from there: it has its own storage, separate from Safari's.
 
 ### Practice mode
 

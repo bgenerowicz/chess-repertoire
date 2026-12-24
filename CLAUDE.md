@@ -14,7 +14,8 @@ One runtime dependency: **chess.js 0.10.3, loaded from cdnjs** in `index.html`. 
 - **`fenKey(fen)`** — the trie key: the FEN minus the half-move clock and move number. Because keys are *positions*, any position can be looked up without knowing the path taken to reach it. Most of the app's matching leans on this.
 - **Active course** — `state.activeCourse` is chosen **automatically**, not by the user. See below.
 - **IndexedDB** — courses (name, orientation, raw PGN) persist via `saveUserCourse` / `getUserCourses` / `deleteUserCourse`. Parsed tries are not stored; they are rebuilt on load.
-- **localStorage** — only `lichessUsername`, to prefill the import field.
+- **localStorage** — `lichessUsername`, plus `syncRepo` and `syncToken` when sync is on.
+- **Sync** — optional mirror of the courses in a private GitHub repository. See below.
 
 ### Automatic course selection
 
@@ -104,7 +105,15 @@ Where a game leaves book, `#deviation-branches` shows the played continuation ne
 - Results render as a clickable list (`#lichess-games`); picking one fills `#pgn-input` and runs `handleAnalyze()`
 - Non-standard variants are filtered out — a Chess960 or Crazyhouse PGN cannot be compared against a repertoire trie
 - The endpoint is strict: it allows roughly one request at a time and answers 429 otherwise. Aborting a response mid-stream can leave the block in place for a while, so don't hammer it while debugging
-- This is the only outbound call besides the chess.js CDN script. `#info-modal` and the README both name it explicitly — keep that copy honest if the app gains another network call
+- The outbound calls are this one, sync (`api.github.com`) and the chess.js CDN script. `#info-modal` and the README both name them — keep that copy honest if the app gains another network call
+
+## Sync
+
+- The repository holds one `.pgn` per course plus `courses.json` (`[{ file, name, orientation }]`). IndexedDB stays the working copy; records linked to the repository carry `file` and `sha`
+- `planSync` is pure and decides downloads, uploads and local removals. **A missing index is not an empty one**: `entries: null` must never delete local courses
+- A linked course that is no longer listed was deleted on another device, so it is removed here. That is why `connectSync` drops the links when the repository changes
+- `enqueueSync` serialises syncs and remote deletes; `updateCourseIndex` retries on a conflicting write
+- The token sits in localStorage, so `index.html` has a CSP and an SRI hash on chess.js. A new outbound host must be added to `connect-src`, and a new chess.js version needs a new hash. Escape anything that goes into `innerHTML`
 
 ## Layout
 
@@ -141,7 +150,7 @@ tests/run.sh explore    # only suites matching "explore"
 tests/run.sh -v         # print every assertion
 ```
 
-Suites: `autocourse`, `explore`, `flip`, `lichess`, `practice`, `vendor`. Add a new one as `tests/<name>.test.js` — `run.sh` picks it up automatically.
+Suites: `autocourse`, `explore`, `flip`, `lichess`, `practice`, `sync`, `vendor`. Add a new one as `tests/<name>.test.js` — `run.sh` picks it up automatically.
 
 How it works, since the app has no module system:
 
